@@ -1,9 +1,10 @@
 # 2026 年节假日调休日历生成工具
 
-本项目用于自动抓取国务院公布的 **2026 年部分节假日安排**，生成便于后续使用的两类文件：
+本项目用于自动抓取国务院公布的 **2026 年部分节假日安排**，并可按需生成带有中国农历信息的订阅日历。运行脚本后可以得到以下文件：
 
 - `holiday_schedule_2026.csv`：包含全年日历、调休标记，可直接作为数据源导入其他系统。
 - `holiday_schedule_2026.ics`：可上传至互联网供 iPhone、Mac 等设备订阅，自动在日历中标注“休”“班”。
+- `lunar_calendar_YYYY[_YYYY].ics`：按指定年份范围生成的农历日历，事件标题直接展示农历日期。
 
 ## 功能概览
 
@@ -16,6 +17,7 @@
 - 基于调休信息生成 ICS 文件：
   - 工作日放假将创建全天事件，标题为“休”。
   - 双休日补班将创建全天事件，标题为“班”。
+- 支持根据自定义起止年份生成农历日历 ICS，事件标题包含农历干支和日期，描述附带生肖等信息。
 
 ## 环境准备
 
@@ -40,6 +42,7 @@ python main.py
 
 - `holiday_schedule_2026.csv`
 - `holiday_schedule_2026.ics`
+- 若额外指定农历参数，则会生成 `lunar_calendar_*.ics`
 
 ### 自定义参数
 
@@ -50,6 +53,21 @@ python main.py \
   --csv-path /absolute/path/to/holiday_schedule_2026.csv \
   --ics-path /absolute/path/to/holiday_schedule_2026.ics
 ```
+
+### 生成农历日历 ICS
+
+示例：生成 2024-2026 年的农历订阅日历：
+
+```bash
+python main.py \
+  --lunar-start-year 2024 \
+  --lunar-end-year 2026 \
+  --lunar-ics-path /absolute/path/to/lunar_calendar_2024_2026.ics
+```
+
+- 若省略 `--lunar-end-year`，默认与 `--lunar-start-year` 相同。
+- 若省略 `--lunar-ics-path`，文件会输出到 `output/lunar_calendar_{start}[_end].ics`。
+- 农历换算依赖 `lunardate` 库，支持的公历范围约为 1900-2099 年，超出范围会抛出错误。
 
 ## 结果文件说明
 
@@ -66,6 +84,13 @@ python main.py \
   - `休`：原计划工作日的放假安排。
   - `班`：双休日需要补班的日期。
 - 事件描述包含对应节日及安排说明，便于快速确认来源。
+
+### 农历 ICS
+
+- 覆盖所选年份范围内的全部日期，每个日期都会生成一个全天事件。
+- 事件标题示例：`农历甲辰年正月初一`。
+- 描述中附带公历日期、农历干支年份以及生肖信息。
+- 可与节假日 ICS 同时订阅，便于在系统日历中同时查看农历与调休安排。
 
 ## iPhone / Mac 订阅指南
 

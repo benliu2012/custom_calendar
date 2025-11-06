@@ -14,9 +14,61 @@ from typing import Dict, Iterable, List, Tuple
 
 import requests
 from bs4 import BeautifulSoup
+from lunardate import LunarDate
 
 
 HOLIDAY_PARAGRAPH_PATTERN = re.compile(r"^[一二三四五六七]、(.+?)：")
+
+HEAVENLY_STEMS = ["甲", "乙", "丙", "丁", "戊", "己", "庚", "辛", "壬", "癸"]
+EARTHLY_BRANCHES = ["子", "丑", "寅", "卯", "辰", "巳", "午", "未", "申", "酉", "戌", "亥"]
+CHINESE_ZODIAC = ["鼠", "牛", "虎", "兔", "龙", "蛇", "马", "羊", "猴", "鸡", "狗", "猪"]
+CHINESE_DIGITS = {"0": "〇", "1": "一", "2": "二", "3": "三", "4": "四", "5": "五", "6": "六", "7": "七", "8": "八", "9": "九"}
+LUNAR_MONTH_NAMES = [
+    "正月",
+    "二月",
+    "三月",
+    "四月",
+    "五月",
+    "六月",
+    "七月",
+    "八月",
+    "九月",
+    "十月",
+    "冬月",
+    "腊月",
+]
+LUNAR_DAY_NAMES = [
+    "初一",
+    "初二",
+    "初三",
+    "初四",
+    "初五",
+    "初六",
+    "初七",
+    "初八",
+    "初九",
+    "初十",
+    "十一",
+    "十二",
+    "十三",
+    "十四",
+    "十五",
+    "十六",
+    "十七",
+    "十八",
+    "十九",
+    "二十",
+    "廿一",
+    "廿二",
+    "廿三",
+    "廿四",
+    "廿五",
+    "廿六",
+    "廿七",
+    "廿八",
+    "廿九",
+    "三十",
+]
 
 
 @dataclass(frozen=True)
@@ -205,6 +257,57 @@ def write_csv(records: Iterable[Dict[str, str]], path: Path) -> None:
             writer.writerow(record)
 
 
+def _is_lunar_leap_month(lunar: LunarDate) -> bool:
+    value = getattr(lunar, "isleap", None)
+    if value is None:
+        value = getattr(lunar, "leap", False)
+    if callable(value):
+        value = value()
+    return bool(value)
+
+
+def _format_chinese_number(number: int) -> str:
+    return "".join(CHINESE_DIGITS[digit] for digit in str(number))
+
+
+def _format_ganzhi_year(year: int) -> str:
+    return HEAVENLY_STEMS[(year - 4) % 10] + EARTHLY_BRANCHES[(year - 4) % 12]
+
+
+def _format_lunar_month(lunar: LunarDate) -> str:
+    base = LUNAR_MONTH_NAMES[lunar.month - 1]
+    if _is_lunar_leap_month(lunar):
+        return "闰" + base
+    return base
+
+
+def _format_lunar_day(day: int) -> str:
+    if not 1 <= day <= 30:
+        raise ValueError(f"无效的农历日期：{day}")
+    return LUNAR_DAY_NAMES[day - 1]
+
+
+def _format_lunar_summary(lunar: LunarDate) -> str:
+    month_str = _format_lunar_month(lunar)
+    if lunar.day == 1:
+        return month_str
+    return _format_lunar_day(lunar.day)
+
+
+def _build_lunar_description(gregorian: date, lunar: LunarDate) -> str:
+    ganzhi = _format_ganzhi_year(lunar.year)
+    zodiac = CHINESE_ZODIAC[(lunar.year - 4) % 12]
+    lunar_year_cn = _format_chinese_number(lunar.year)
+    month_str = _format_lunar_month(lunar)
+    day_str = _format_lunar_day(lunar.day)
+
+    lines = [
+        f"公历：{gregorian.isoformat()}",
+        f"农历：{lunar_year_cn}年（{ganzhi}年，生肖{zodiac}）{month_str}{day_str}",
+    ]
+    return "\n".join(lines)
+
+
 def _escape_ics_text(text: str) -> str:
     return (
         text.replace("\\", "\\\\")
@@ -219,6 +322,7 @@ def build_ics_events(year: int, rest_days: Dict[date, HolidayInfo], work_days: D
 
     events: List[List[str]] = []
     dtstamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    uid_namespace = f"holiday-{year}"
 
     for day, info in sorted(rest_days.items()):
         if day.weekday() >= 5:
@@ -234,6 +338,7 @@ def build_ics_events(year: int, rest_days: Dict[date, HolidayInfo], work_days: D
                 description=description,
                 uid_suffix=f"rest-{day.isoformat()}",
                 dtstamp=dtstamp,
+                uid_namespace=uid_namespace,
             )
         )
 
@@ -251,16 +356,62 @@ def build_ics_events(year: int, rest_days: Dict[date, HolidayInfo], work_days: D
                 description=description,
                 uid_suffix=f"work-{day.isoformat()}",
                 dtstamp=dtstamp,
+                uid_namespace=uid_namespace,
             )
         )
 
     return events
 
 
-def _build_event_lines(day: date, summary: str, description: str, uid_suffix: str, dtstamp: str) -> List[str]:
+def build_lunar_ics_events(start_year: int, end_year: int) -> List[List[str]]:
+    if end_year < start_year:
+        raise ValueError("结束年份必须大于或等于起始年份")
+
+    events: List[List[str]] = []
+    dtstamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    uid_namespace = f"lunar-{start_year}-{end_year}"
+
+    current = date(start_year, 1, 1)
+    final_day = date(end_year, 12, 31)
+
+    while current <= final_day:
+        try:
+            lunar = LunarDate.fromSolarDate(current.year, current.month, current.day)
+        except ValueError as exc:
+            raise ValueError(
+                "农历换算失败：lunardate 仅支持 1900-2099 年之间的公历日期"
+            ) from exc
+
+        summary = _format_lunar_summary(lunar)
+        description = _build_lunar_description(current, lunar)
+
+        events.append(
+            _build_event_lines(
+                current,
+                summary=summary,
+                description=description,
+                uid_suffix=f"lunar-{current.isoformat()}",
+                dtstamp=dtstamp,
+                uid_namespace=uid_namespace,
+            )
+        )
+
+        current += timedelta(days=1)
+
+    return events
+
+
+def _build_event_lines(
+    day: date,
+    summary: str,
+    description: str,
+    uid_suffix: str,
+    dtstamp: str,
+    uid_namespace: str,
+) -> List[str]:
     dtstart = day.strftime("%Y%m%d")
     dtend = (day + timedelta(days=1)).strftime("%Y%m%d")
-    uid = f"{uid_suffix}@custom-calendar-2026"
+    uid = f"{uid_suffix}@{uid_namespace}"
 
     return [
         "BEGIN:VEVENT",
@@ -275,17 +426,30 @@ def _build_event_lines(day: date, summary: str, description: str, uid_suffix: st
     ]
 
 
-def write_ics(events: List[List[str]], path: Path) -> None:
+def write_ics(
+    events: List[List[str]],
+    path: Path,
+    calendar_name: str,
+    prod_id: str,
+    method: str = "PUBLISH",
+) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     lines = [
         "BEGIN:VCALENDAR",
         "VERSION:2.0",
-        "PRODID:-//Custom Calendar//Holiday 2026//CN",
+        f"PRODID:{_escape_ics_text(prod_id)}",
         "CALSCALE:GREGORIAN",
-        "METHOD:PUBLISH",
-        "X-WR-CALNAME:2026节假日调休提醒",
-        "X-WR-TIMEZONE:Asia/Shanghai",
     ]
+
+    if method:
+        lines.append(f"METHOD:{_escape_ics_text(method)}")
+
+    lines.extend(
+        [
+            f"X-WR-CALNAME:{_escape_ics_text(calendar_name)}",
+        "X-WR-TIMEZONE:Asia/Shanghai",
+        ]
+    )
 
     for event_lines in events:
         lines.extend(event_lines)
@@ -304,7 +468,9 @@ def run_pipeline(url: str, year: int, csv_path: Path, ics_path: Path) -> None:
     write_csv(records, csv_path)
 
     events = build_ics_events(year, rest_days, work_days)
-    write_ics(events, ics_path)
+    calendar_name = f"{year}节假日调休提醒"
+    prod_id = f"-//Custom Calendar//Holiday {year}//CN"
+    write_ics(events, ics_path, calendar_name=calendar_name, prod_id=prod_id)
 
 
 def parse_args() -> argparse.Namespace:
@@ -334,12 +500,56 @@ def parse_args() -> argparse.Namespace:
         default=Path("output/holiday_schedule_2026.ics"),
         help="ICS 输出路径",
     )
+    parser.add_argument(
+        "--lunar-start-year",
+        type=int,
+        help="生成农历日历的起始年份（可选）",
+    )
+    parser.add_argument(
+        "--lunar-end-year",
+        type=int,
+        help="生成农历日历的结束年份（默认与起始年份相同）",
+    )
+    parser.add_argument(
+        "--lunar-ics-path",
+        type=Path,
+        help="农历 ICS 输出路径（默认：output/lunar_calendar_{start}-{end}.ics）",
+    )
     return parser.parse_args()
 
 
 def main() -> None:
     args = parse_args()
     run_pipeline(args.url, args.year, args.csv_path, args.ics_path)
+
+    if args.lunar_start_year is not None:
+        lunar_start = args.lunar_start_year
+        lunar_end = args.lunar_end_year or lunar_start
+
+        lunar_events = build_lunar_ics_events(lunar_start, lunar_end)
+
+        if args.lunar_ics_path:
+            lunar_path = args.lunar_ics_path
+        else:
+            if lunar_start == lunar_end:
+                filename = f"lunar_calendar_{lunar_start}.ics"
+            else:
+                filename = f"lunar_calendar_{lunar_start}_{lunar_end}.ics"
+            lunar_path = Path("output") / filename
+
+        calendar_name = (
+            f"{lunar_start}年农历日历"
+            if lunar_start == lunar_end
+            else f"{lunar_start}-{lunar_end}年农历日历"
+        )
+        prod_id = f"-//Custom Calendar//Chinese Lunar {lunar_start}-{lunar_end}//CN"
+
+        write_ics(
+            lunar_events,
+            lunar_path,
+            calendar_name=calendar_name,
+            prod_id=prod_id,
+        )
 
 
 if __name__ == "__main__":
